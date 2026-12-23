@@ -37,3 +37,6 @@ Install Xcode and XcodeGen, then run:
 xcodegen generate
 xcodebuild -project Soundo.xcodeproj -scheme Soundo -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO build
 ```
+
+
+Initial GitHub Actions build is enabled.
