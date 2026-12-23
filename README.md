@@ -40,3 +40,5 @@ xcodebuild -project Soundo.xcodeproj -scheme Soundo -configuration Release -sdk 
 
 
 Initial GitHub Actions build is enabled.
+
+Build note: shared player styling is declared at module scope so the Now Playing screen can access it.
