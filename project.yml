@@ -1,0 +1,20 @@
+name: Soundo
+options:
+  bundleIdPrefix: com.kkaixzz
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  Soundo:
+    type: application
+    platform: iOS
+    sources:
+      - path: Soundo
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kkaixzz.soundo
+        PRODUCT_NAME: Soundo
+        INFOPLIST_KEY_CFBundleDisplayName: Soundo
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UIBackgroundModes: ""
