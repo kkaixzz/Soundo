@@ -33,13 +33,15 @@ final class PlayerController: ObservableObject {
     private static let recentKey = "soundo.recentLocalTrackIDs"
     private static let recentLimit = 20
 
-    private let player = AVPlayer()
+    private var player = AVPlayer()
     private let resolveStream: StreamResolver
     private var loadTask: Task<Void, Never>?
     private var resolvingEntryID: UUID?
     private var loadedEntryID: UUID?
     private var itemStatusObservation: NSKeyValueObservation?
     private var timeObserver: Any?
+    /// Observers tied to the current AVPlayer object.
+    private var playerSubscriptions = Set<AnyCancellable>()
     private var cancellables = Set<AnyCancellable>()
     private var resumeAfterInterruption = false
     private var pendingSeeks = 0
@@ -86,6 +88,9 @@ final class PlayerController: ObservableObject {
     }
 
     func pause() {
+        // A pause the listener asked for must not be undone when an
+        // interruption ends.
+        resumeAfterInterruption = false
         isPlaying = false
         isBuffering = resolvingEntryID != nil
         player.pause()
@@ -180,14 +185,21 @@ final class PlayerController: ObservableObject {
         recentlyPlayed.removeAll { $0.id == trackID }
         saveRecent()
         guard queue.playOrder.contains(where: { $0.track.id == trackID }) else { return }
-        if queue.remove(trackID: trackID) {
-            if queue.isEmpty {
-                stop()
-            } else {
-                loadCurrent(autoplay: isPlaying)
-            }
-        } else {
+        let hasFollower = queue.upNext.contains { $0.track.id != trackID }
+        guard queue.remove(trackID: trackID) else {
             updateNowPlayingInfo()
+            return
+        }
+        if queue.isEmpty {
+            stop()
+        } else if hasFollower {
+            loadCurrent(autoplay: isPlaying)
+        } else if queue.repeatMode == .all {
+            queue.jump(to: queue.playOrder[0].id)
+            loadCurrent(autoplay: isPlaying)
+        } else {
+            // It was the last one: don't start an earlier track unasked.
+            loadCurrent(autoplay: false)
         }
     }
 
@@ -254,11 +266,14 @@ final class PlayerController: ObservableObject {
         updateNowPlayingInfo()
     }
 
-    private func itemStatusChanged(_ status: AVPlayerItem.Status, message: String?, duration: Double, entryID: UUID) {
+    private func itemStatusChanged(_ status: AVPlayerItem.Status, message: String?,
+                                   duration: Double, entryID: UUID) {
         guard loadedEntryID == entryID else { return }
         switch status {
         case .readyToPlay:
-            if duration.isFinite, duration > 0 { progress.duration = duration }
+            if duration.isFinite, duration > 0 {
+                progress.duration = duration
+            }
             if !isPlaying { isBuffering = false }
             updateNowPlayingInfo()
         case .failed:
@@ -333,7 +348,8 @@ final class PlayerController: ObservableObject {
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             let seconds = time.seconds
             Task { @MainActor in
-                guard let self, self.pendingSeeks == 0, self.loadedEntryID != nil, seconds.isFinite else { return }
+                guard let self, self.pendingSeeks == 0, self.loadedEntryID != nil,
+                      seconds.isFinite else { return }
                 self.progress.elapsed = max(0, seconds)
             }
         }
@@ -352,40 +368,51 @@ final class PlayerController: ObservableObject {
                     if self.resolvingEntryID == nil { self.isBuffering = false }
                 }
             }
-            .store(in: &cancellables)
+            .store(in: &playerSubscriptions)
 
         NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] note in
-                guard let self,
-                      let item = note.object as? AVPlayerItem,
+                guard let self, let item = note.object as? AVPlayerItem,
                       item === self.player.currentItem else { return }
                 self.itemEnded()
             }
-            .store(in: &cancellables)
+            .store(in: &playerSubscriptions)
     }
 
     private func observeSystem() {
         let center = NotificationCenter.default
+
         center.publisher(for: AVAudioSession.interruptionNotification)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] note in self?.handleInterruption(note) }
             .store(in: &cancellables)
+
         center.publisher(for: AVAudioSession.routeChangeNotification)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] note in self?.handleRouteChange(note) }
             .store(in: &cancellables)
+
         center.publisher(for: AVAudioSession.mediaServicesWereResetNotification)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                guard let self else { return }
-                self.configureAudioSession()
-                self.unloadItem()
-                self.isPlaying = false
-                self.isBuffering = false
-                self.updateNowPlayingInfo()
-            }
+            .sink { [weak self] _ in self?.rebuildPlayer() }
             .store(in: &cancellables)
+    }
+
+    /// The media server restarted: the old player object can't be used again.
+    private func rebuildPlayer() {
+        loadTask?.cancel()
+        unloadItem()
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        playerSubscriptions.removeAll()
+        player = AVPlayer()
+        observePlayer()
+        configureAudioSession()
+        resumeAfterInterruption = false
+        isPlaying = false
+        isBuffering = false
+        progress.elapsed = 0
+        updateNowPlayingInfo()
     }
 
     private func handleInterruption(_ note: Notification) {
@@ -393,14 +420,13 @@ final class PlayerController: ObservableObject {
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         switch type {
         case .began:
-            resumeAfterInterruption = isPlaying
+            let wasPlaying = isPlaying || resumeAfterInterruption
             pause()
+            resumeAfterInterruption = wasPlaying
         case .ended:
             let rawOptions = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions)
-            if resumeAfterInterruption && options.contains(.shouldResume) {
-                play()
-            }
+            if resumeAfterInterruption && options.contains(.shouldResume) { play() }
             resumeAfterInterruption = false
         @unknown default:
             break
