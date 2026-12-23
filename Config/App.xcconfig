@@ -1,0 +1,6 @@
+// Empty by default: the app then shows "SoundCloud isn't connected".
+// Real values go in Config/SoundCloud.xcconfig, which git ignores.
+SOUNDCLOUD_CLIENT_ID =
+SOUNDCLOUD_CLIENT_SECRET =
+
+#include? "SoundCloud.xcconfig"
