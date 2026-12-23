@@ -1,6 +1,6 @@
 import SwiftUI
 
-private enum SoundoStyle {
+enum SoundoStyle {
     static let background = Color(red: 0.035, green: 0.039, blue: 0.047)
     static let panel = Color(red: 0.10, green: 0.105, blue: 0.12)
     static let orange = Color(red: 1.0, green: 0.39, blue: 0.16)
