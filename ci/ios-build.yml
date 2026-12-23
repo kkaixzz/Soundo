@@ -1,0 +1,132 @@
+name: iOS IPA Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# contents: write is needed to publish the GitHub Release.
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # macos-14 and macos-13 hosted images are retired; macos-15 is Apple Silicon.
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          XCODE_PATH=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$XCODE_PATH" ]; then
+            XCODE_PATH=$(xcode-select -p | sed 's#/Contents/Developer##')
+          fi
+          sudo xcode-select -s "$XCODE_PATH/Contents/Developer" 2>/dev/null || true
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: |
+          xcodegen generate
+          xcodebuild -list -project Soundo.xcodeproj
+
+      - name: Build unsigned iOS app
+        run: |
+          xcodebuild \
+            -project Soundo.xcodeproj \
+            -scheme Soundo \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/Soundo.app"
+          test -d "$APP_PATH"
+          rm -rf build/ipa Soundo-unsigned.ipa
+          mkdir -p build/ipa/Payload
+          cp -R "$APP_PATH" build/ipa/Payload/Soundo.app
+          cd build/ipa
+          /usr/bin/zip -qry ../../Soundo-unsigned.ipa Payload
+
+      - name: Verify IPA
+        run: |
+          set -euo pipefail
+          rm -rf build/verify
+          mkdir -p build/verify
+          unzip -l Soundo-unsigned.ipa | tee build/ipa-listing.txt
+          grep -q ' Payload/Soundo\.app/Info\.plist$' build/ipa-listing.txt
+          grep -q ' Payload/Soundo\.app/Soundo$' build/ipa-listing.txt
+          unzip -q Soundo-unsigned.ipa -d build/verify
+          APP="build/verify/Payload/Soundo.app"
+          plutil -lint "$APP/Info.plist"
+          plutil -p "$APP/Info.plist"
+          plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$APP/Info.plist"; }
+          test "$(plist CFBundleIdentifier)" = "com.kkaixzz.soundo"
+          test "$(plist CFBundleExecutable)" = "Soundo"
+          test -n "$(plist CFBundleShortVersionString)"
+          test -n "$(plist CFBundleVersion)"
+          test -n "$(plist MinimumOSVersion)"
+          plist UILaunchScreen > /dev/null
+          test -x "$APP/Soundo"
+          file "$APP/Soundo"
+          lipo -info "$APP/Soundo"
+          test "$(lipo -archs "$APP/Soundo")" = "arm64"
+          xcrun vtool -show-build "$APP/Soundo" | tee build/vtool.txt
+          grep -Eq 'platform +IOS *$' build/vtool.txt
+          codesign -dv "$APP" 2>&1 || true
+          test ! -e "$APP/embedded.mobileprovision"
+          test ! -e "$APP/_CodeSignature"
+          {
+            echo "Payload/Soundo.app/Info.plist: present"
+            echo "Payload/Soundo.app/Soundo executable: present"
+            echo "bundle id: $(plist CFBundleIdentifier)"
+            echo "version: $(plist CFBundleShortVersionString) (build $(plist CFBundleVersion))"
+            echo "minimum iOS: $(plist MinimumOSVersion)"
+            echo "architecture: $(lipo -archs "$APP/Soundo")"
+            echo "platform: $(awk '/platform/ {print $2}' build/vtool.txt)"
+            echo "file: $(file -b "$APP/Soundo")"
+            echo "signing: UNSIGNED (no provisioning profile, no _CodeSignature)"
+            echo "toolchain: $(xcodebuild -version | tr '\n' ' ')"
+            echo "size bytes: $(stat -f%z Soundo-unsigned.ipa)"
+            echo "sha256: $(shasum -a 256 Soundo-unsigned.ipa | awk '{print $1}')"
+          } | tee build/verification.txt
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Soundo-unsigned-IPA
+          path: Soundo-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="v0.1.0-build.${{ github.run_number }}"
+          {
+            echo "UNSIGNED iOS build of Soundo. Re-sign it (Sideloadly, AltStore, an Apple Developer account, or TrollStore on supported iOS versions) before installing."
+            echo
+            echo '```'
+            cat build/verification.txt
+            echo '```'
+          } > build/release-notes.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" Soundo-unsigned.ipa --clobber
+          else
+            gh release create "$TAG" Soundo-unsigned.ipa \
+              --target "$GITHUB_SHA" \
+              --title "Soundo 0.1.0 build ${{ github.run_number }} (unsigned IPA)" \
+              --notes-file build/release-notes.md
+          fi
