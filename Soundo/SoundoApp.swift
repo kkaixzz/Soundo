@@ -7,6 +7,11 @@ struct SoundoApp: App {
     var body: some Scene {
         WindowGroup {
             RootView(app: app)
+                .onAppear {
+                    if CommandLine.arguments.contains("-selftest") {
+                        Task { await SelfTest.run(app) }
+                    }
+                }
         }
     }
 }

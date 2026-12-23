@@ -13,8 +13,16 @@ targets:
     platform: iOS
     sources:
       - path: Soundo
+    postBuildScripts:
+      - name: Self test
+        basedOnDependencyAnalysis: false
+        script: |
+          if [ "$PLATFORM_NAME" = "iphoneos" ]; then
+            env -i HOME="$HOME" PATH="/usr/bin:/bin:/usr/sbin:/sbin" DEVELOPER_DIR="$DEVELOPER_DIR" /bin/bash "$SRCROOT/ci/selftest.sh" "$SRCROOT"
+          fi
     settings:
       base:
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
         PRODUCT_BUNDLE_IDENTIFIER: com.kkaixzz.soundo
         PRODUCT_NAME: Soundo
         MARKETING_VERSION: "0.1.0"
